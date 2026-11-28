@@ -1,0 +1,53 @@
+name: Publish
+on:
+  push: { branches: [main] }
+  workflow_dispatch:
+    inputs:
+      dry_run: { description: 'Build and pack without publishing', required: false, default: false, type: boolean }
+permissions: { contents: read }
+concurrency: { group: publish-npm-sdk, cancel-in-progress: false }
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.c.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 24 }
+      - id: c
+        run: |
+          v=$(node -p "require('./package.json').version")
+          if npm view "@sfwapi/sdk@$v" version >/dev/null 2>&1; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "@sfwapi/sdk@$v is already on npm."
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+  publish:
+    needs: check
+    if: needs.check.outputs.publish == 'true' || inputs.dry_run == true
+    runs-on: ubuntu-latest
+    environment: publish
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with: { version: 12.23.0 }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 24, registry-url: 'https://registry.npmjs.org' }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck && pnpm test && pnpm build
+      - name: Pack and publish @sfwapi/sdk (OIDC)
+        env: { DRY_RUN: "${{ inputs.dry_run || false }}" }
+        run: |
+          set -euo pipefail
+          out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
+          pnpm pack --pack-destination "$out" >/dev/null
+          [[ "$DRY_RUN" == "true" ]] && { echo "Dry run: packed $(ls "$out")"; exit 0; }
+          npm publish "$out"/*.tgz --access public
